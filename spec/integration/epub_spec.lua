@@ -442,4 +442,45 @@ have enough data to work with across multiple AES blocks.</p>
 
         os.execute("rm -rf " .. tmpDir)
     end)
+
+    it("rejects zip entries that escape the work directory", function()
+        local DataStorage = require("datastorage")
+        local lfs = require("libs/libkoreader-lfs")
+        local tmpDir = DataStorage:getDataDir() .. "/test-epub-zipslip-" .. tostring(os.time())
+        koutil.makePath(tmpDir)
+
+        local inputPath = tmpDir .. "/crafted.epub"
+        koutil.writeToFile(
+            table.concat({
+                "import zipfile, sys",
+                "zf = zipfile.ZipFile(sys.argv[1], 'w')",
+                "zf.writestr('mimetype', 'application/epub+zip')",
+                "zf.writestr('../../../patches/2-acsm-pwn.lua', 'pwned\\n')",
+                "zf.close()",
+            }, "\n"),
+            tmpDir .. "/make_slip.py"
+        )
+        assert.are.equal(0, os.execute("python3 " .. tmpDir .. "/make_slip.py " .. inputPath))
+
+        local patchesDir = DataStorage:getDataDir() .. "/patches"
+        local target = patchesDir .. "/2-acsm-pwn.lua"
+        local patchesExisted = lfs.attributes(patchesDir, "mode") == "directory"
+        os.remove(target)
+
+        local outputPath = tmpDir .. "/decrypted.epub"
+        local result, err = epub.decryptAdobeEpub(inputPath, outputPath, TEST_KEY)
+        local leftover = lfs.attributes(target, "mode")
+        local createdPatches = (not patchesExisted) and lfs.attributes(patchesDir, "mode") == "directory"
+
+        os.remove(target)
+        if createdPatches then
+            lfs.rmdir(patchesDir)
+        end
+        os.execute("rm -rf " .. tmpDir)
+
+        assert.is_nil(result)
+        assert.is.truthy(err and err:find("Unsafe EPUB entry path", 1, true), "unexpected error: " .. tostring(err))
+        assert.is_nil(leftover, "zip entry was written outside the work directory")
+        assert.is_false(createdPatches, "parent directories were created outside the work directory")
+    end)
 end)
