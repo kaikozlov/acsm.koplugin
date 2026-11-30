@@ -424,6 +424,21 @@ local function repackEpub(workDir, outputPath)
     return true
 end
 
+local function isUnsafeEntryPath(path)
+    if type(path) ~= "string" or path == "" or path:sub(1, 1) == "/" then
+        return true
+    end
+    if path:find("\0", 1, true) or path:find("\\", 1, true) then
+        return true
+    end
+    for segment in path:gmatch("[^/]+") do
+        if segment == ".." then
+            return true
+        end
+    end
+    return false
+end
+
 local function extractEpub(inputPath, workDir)
     local reader = Archiver.Reader:new()
     if not reader:open(inputPath) then
@@ -432,6 +447,10 @@ local function extractEpub(inputPath, workDir)
 
     for entry in reader:iterate() do
         if entry.mode == "file" then
+            if isUnsafeEntryPath(entry.path) then
+                reader:close()
+                return nil, "Unsafe EPUB entry path: " .. tostring(entry.path)
+            end
             local fullPath = workDir .. "/" .. entry.path
             local parent = fullPath:match("^(.*)/[^/]+$")
             if parent and parent ~= "" then
@@ -533,6 +552,15 @@ function epub.decryptAdobeEpub(inputPath, outputPath, bookKey)
 
     local parsed = parseEncryptionXml(encryptionXml)
     logger.info("[ACSM] decryptAdobeEpub: parsed encryption, decrypting entries...")
+
+    for _, refs in ipairs({ parsed.encrypted, parsed.encryptedForceNoDecomp }) do
+        for relPath in pairs(refs) do
+            if isUnsafeEntryPath(relPath) then
+                removeTree(workDir)
+                return nil, "Unsafe EPUB encryption URI: " .. tostring(relPath)
+            end
+        end
+    end
 
     local decryptCount = 0
     for relPath in pairs(parsed.encrypted) do
