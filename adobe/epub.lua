@@ -553,6 +553,15 @@ function epub.decryptAdobeEpub(inputPath, outputPath, bookKey)
     local parsed = parseEncryptionXml(encryptionXml)
     logger.info("[ACSM] decryptAdobeEpub: parsed encryption, decrypting entries...")
 
+    for _, refs in ipairs({ parsed.encrypted, parsed.encryptedForceNoDecomp }) do
+        for relPath in pairs(refs) do
+            if isUnsafeEntryPath(relPath) then
+                removeTree(workDir)
+                return nil, "Unsafe EPUB encryption URI: " .. tostring(relPath)
+            end
+        end
+    end
+
     local decryptCount = 0
     for relPath in pairs(parsed.encrypted) do
         local fullPath = workDir .. "/" .. relPath

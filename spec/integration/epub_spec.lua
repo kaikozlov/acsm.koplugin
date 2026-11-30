@@ -214,6 +214,22 @@ have enough data to work with across multiple AES blocks.</p>
 </encryption>]]
         end
 
+        if opts.extra_cipher_uri then
+            encXmlContent = encXmlContent:gsub(
+                "</encryption>",
+                string.format(
+                    [[  <enc:EncryptedData>
+    <enc:EncryptionMethod Algorithm="http://ns.adobe.com/adept/xmlenc#aes128-cbc-uncompressed"/>
+    <enc:CipherData>
+      <enc:CipherReference URI="%s"/>
+    </enc:CipherData>
+  </enc:EncryptedData>
+</encryption>]],
+                    opts.extra_cipher_uri
+                )
+            )
+        end
+
         koutil.writeToFile(encXmlContent, workDir .. "/META-INF/encryption.xml")
 
         -- Pack into an EPUB zip
@@ -443,11 +459,31 @@ have enough data to work with across multiple AES blocks.</p>
         os.execute("rm -rf " .. tmpDir)
     end)
 
+    --- Path from extractEpub's work dir (<dataDir>/cache/acsm.koplugin/epub-work-*)
+    -- to a file under dataDir.
+    local function pathFromWorkDir(dataDir, destPath)
+        local prefix = dataDir .. "/"
+        assert(destPath:sub(1, #prefix) == prefix, "destination must be under dataDir")
+        local ups = 0
+        for _ in ("cache/acsm.koplugin/epub-work"):gmatch("[^/]+") do
+            ups = ups + 1
+        end
+        return string.rep("../", ups) .. destPath:sub(#prefix + 1)
+    end
+
+    local function makeEscapeTarget(dataDir, label)
+        local token = label .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
+        local tmpDir = dataDir .. "/test-epub-" .. token
+        koutil.makePath(tmpDir)
+        local escapeParent = tmpDir .. "/escape-" .. token
+        local target = escapeParent .. "/pwn.lua"
+        return tmpDir, escapeParent, target, pathFromWorkDir(dataDir, target)
+    end
+
     it("rejects zip entries that escape the work directory", function()
         local DataStorage = require("datastorage")
         local lfs = require("libs/libkoreader-lfs")
-        local tmpDir = DataStorage:getDataDir() .. "/test-epub-zipslip-" .. tostring(os.time())
-        koutil.makePath(tmpDir)
+        local tmpDir, escapeParent, target, entryPath = makeEscapeTarget(DataStorage:getDataDir(), "zipslip")
 
         local inputPath = tmpDir .. "/crafted.epub"
         koutil.writeToFile(
@@ -455,32 +491,46 @@ have enough data to work with across multiple AES blocks.</p>
                 "import zipfile, sys",
                 "zf = zipfile.ZipFile(sys.argv[1], 'w')",
                 "zf.writestr('mimetype', 'application/epub+zip')",
-                "zf.writestr('../../../patches/2-acsm-pwn.lua', 'pwned\\n')",
+                "zf.writestr(sys.argv[2], 'pwned\\n')",
                 "zf.close()",
             }, "\n"),
             tmpDir .. "/make_slip.py"
         )
-        assert.are.equal(0, os.execute("python3 " .. tmpDir .. "/make_slip.py " .. inputPath))
+        assert.are.equal(0, os.execute("python3 " .. tmpDir .. "/make_slip.py " .. inputPath .. " " .. entryPath))
 
-        local patchesDir = DataStorage:getDataDir() .. "/patches"
-        local target = patchesDir .. "/2-acsm-pwn.lua"
-        local patchesExisted = lfs.attributes(patchesDir, "mode") == "directory"
-        os.remove(target)
+        assert.is_nil(lfs.attributes(escapeParent, "mode"))
 
         local outputPath = tmpDir .. "/decrypted.epub"
         local result, err = epub.decryptAdobeEpub(inputPath, outputPath, TEST_KEY)
         local leftover = lfs.attributes(target, "mode")
-        local createdPatches = (not patchesExisted) and lfs.attributes(patchesDir, "mode") == "directory"
+        local parentMode = lfs.attributes(escapeParent, "mode")
 
-        os.remove(target)
-        if createdPatches then
-            lfs.rmdir(patchesDir)
-        end
         os.execute("rm -rf " .. tmpDir)
 
         assert.is_nil(result)
         assert.is.truthy(err and err:find("Unsafe EPUB entry path", 1, true), "unexpected error: " .. tostring(err))
         assert.is_nil(leftover, "zip entry was written outside the work directory")
-        assert.is_false(createdPatches, "parent directories were created outside the work directory")
+        assert.is_nil(parentMode, "parent directories were created outside the work directory")
+    end)
+
+    it("rejects encryption URIs that escape the work directory", function()
+        local DataStorage = require("datastorage")
+        local lfs = require("libs/libkoreader-lfs")
+        local tmpDir, escapeParent, target, uri = makeEscapeTarget(DataStorage:getDataDir(), "cipheruri")
+
+        local inputPath = buildEncryptedEpub(tmpDir, { extra_cipher_uri = uri })
+        assert.is_nil(lfs.attributes(escapeParent, "mode"))
+
+        local outputPath = tmpDir .. "/decrypted.epub"
+        local result, err = epub.decryptAdobeEpub(inputPath, outputPath, TEST_KEY)
+        local leftover = lfs.attributes(target, "mode")
+        local parentMode = lfs.attributes(escapeParent, "mode")
+
+        os.execute("rm -rf " .. tmpDir)
+
+        assert.is_nil(result)
+        assert.is.truthy(err and err:find("Unsafe EPUB encryption URI", 1, true), "unexpected error: " .. tostring(err))
+        assert.is_nil(leftover, "encryption URI was written outside the work directory")
+        assert.is_nil(parentMode, "parent directories were created outside the work directory")
     end)
 end)
